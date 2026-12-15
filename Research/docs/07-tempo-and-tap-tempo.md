@@ -10,8 +10,8 @@ Address convention: **ROM** addresses are file offsets + `0x20040000`. Code list
 
 | # | Earlier claim | Corrected | Confidence |
 | --- | --- | --- | --- |
-| 1 | §11c: Tempo is registered at tree key `am=0x40`, value `0x10349D10`, in category `0x61` (member `+0x6b0`, `FUN_2022e044`) | `0x10349D10` is a **vtable address** (see 11d-3). The 128-entry tree built by `FUN_2022e044` is a **text-character accessor table**, not Tempo. Tempo is not in it. | **confirmed** for keys `0x40` and `0x76` (both inspected by disassembly); "the whole tree is text" is **likely** (116 distinct vtables at a regular stride, 2 inspected) |
-| 2 | §8h: `FUN_2022e044` = "Tempo's table" | Same as #1. `FUN_2022f238` (the other 128-entry builder) is probably also a text/name table — **not checked**. | likely |
+| 1 | §11c: Tempo is registered at tree key `am=0x40`, value `0x10349D10`, in category `0x61` (member `+0x6b0`, `FUN_2022e044`) | `0x10349D10` is a **vtable address** (see 11d-3); Tempo is not in `FUN_2022e044`'s tree. **Session-5 refinement:** `FUN_2022e044` is a live 128-entry 8-bit **handler map** for `(ah=0, am=0x61)`, not purely a text-character table; at least rows `00 61 00/02` map to real model-property setters (`model+0x1A4`, IDs 3/6). | **confirmed** for keys `0x40`/`0x76`; whole-tree handler-map classification in `05-midi-sysex.md` §11a |
+| 2 | §8h: `FUN_2022e044` = "Tempo's table" | Same as #1; `FUN_2022f238` is the sibling 128-entry handler map for `(ah=0, am=0x62)`, also live dispatch schema. | confirmed |
 | 3 | §11b: `am` table at `0x1035da9c` gives Tempo's internal ID | That table only maps `am=0x50–0x5a → 0..10` (the 11 tracks) and `0x67–0x69 → 7..9`. **`am=0x40` → `0xff`** (unmapped). Tempo does not resolve through this path. | **confirmed** (table read from ROM via the mapping) |
 | 4 | §8e / §12 #6: many strings and tables have "zero static cross-references", closed | Largely a **mapping artifact**: with the `0x10000000` mirror applied in Ghidra, strings (e.g. the panel control names) **are** referenced statically. §8e's conclusion that further static searching is pointless is **withdrawn**. | confirmed (user observation + `FUN_20125b74`) |
 | 5 | (session 4, intermediate) `FUN_200a870c`/`FUN_200a8c5c` are methods of the `[0x3d]` object | They are methods of the **manager** class (the one built by `FUN_200ac1e4`); `this+0x10` = `mgr[4]` = model. | confirmed |
@@ -64,7 +64,7 @@ Address convention: **ROM** addresses are file offsets + `0x20040000`. Code list
 
 - `FUN_20135f84(this, buf, len, source, force_forward)` is the **MIDI input router**: if `source==4`, `FUN_20135eb0` (address filter over 6-byte entries at `this+0x368..0x36c`) can swallow the message; otherwise the engine parser `FUN_20147f0c(*(this+0x50), buf, len, source)` runs. **That function returns 0 = consumed, nonzero = not handled**; unhandled messages are copied into a 0x2000-byte buffer at `(this+0x58)+0x38` and posted via `thunk_FUN_200671b4` (an indirect jump). If `source != 4` the message is also forwarded unconditionally to the object at `this+0x5c` (looks like MIDI thru/merge). `force_forward != 0` skips parsing entirely.
 - Callers pass `source` = 1 (the three builders above), 4 (two sites at `0x201371ec`, `0x20137364`), 3 (six sites in the `0x2014xxxx` handler cluster, likely re-emission), plus two unresolved (`0x2013d8c8`, `0x20143a64`).
-- **Tempo is not consumed by the engine parser** (`am=0x40 → 0xff`, return 1). Where an inbound Tempo SysEx *is* acted on is **still unknown** (see §11d-11).
+- **Tempo is not consumed by the engine parser** (`am=0x40 → 0xff`, return 1). The forwarded packet is consumed later by the CMS contents service — **resolved in session 5, see §11e**.
 - `0x20194a08` (entry; `cmp r1,#9` precedes the `push` at `0x20194a0c`) is a **"message is in the registered set" filter**: for `buf[1]==0x43` it loops a u16 index vector at RAM `0x11128da4`, comparing `buf[6..8]` with table rows; otherwise it matches byte patterns from a vector at `0x11129238` (`0xff` = wildcard). Callers: `0x2011502c`, `0x20115098`, `0x20116e24` (not examined). The vectors are runtime-filled; whether index `0x29` is in them is unknown.
 
 ### 11d-6. Manager class and the observer chain
@@ -95,7 +95,10 @@ Address convention: **ROM** addresses are file offsets + `0x20040000`. Code list
 | **`bpm-`** | `+0x60c` | **`+0x680`** |
 
   Other names constructed: `fx_all, fx_single, kick, snare, clap, hat1, hat2, perc1, perc2, synth1, syhtn2` (sic), `sample, sound1–4, play, solo, mute, delete, volume-, volume+, octave, length, key, scale, sampling, undo_redo, clear_fx, swing, project, advance_sound, advance_fx`. Several name strings are shared-tail pieces of longer strings; treat a name as authoritative only with its constructor.
-- Panel object = `mgr[7]` (singleton via `FUN_20128254`; **confirmed by the offset matches above**).
+- Panel object = `mgr[7]` (singleton via `FUN_20128254`; **confirmed by the offset matches above**). Session-5 UI/HMI analysis
+  documents the full input-control table, 63-control category map, parallel LED/widget tree, listener-list dispatch, UI-state
+  block masks/gates (`0x200B05D4`, `0x200B0FD0`, `0x200B02D0`), and screen state machine in `13-ui-hmi.md`; ALL+BPM+ metronome
+  toggle is confirmed statically as row `0x25` (`00 00 25`).
 
 ### 11d-8. The BPM handler (tempo UI) — the key finding
 
@@ -175,7 +178,7 @@ A property holder object has: **id selector u16 at `+0x26`** (e.g. `*(u16*)(prop
 - **U1 — where synth-pad press events are handled (RESOLVED in §11d-11d: `on_pad` `0x200d6dc8`).** Pads are `0x28`-byte controls of the same class; their listener wiring has **not been read**. A tap hook must catch pad presses and test `page` / BPM held-state. Candidate approach: find the constructor/binder for the pad group (`FUN_20125ad0` and the object that owns `synth_pad`) and the code that attaches pad listeners.
 - **U2 — a time source.** Timers are posted to a `timer_mgr+4` queue via `0x200b9150` (unread); no free-running tick/clock getter has been found. Options: reuse the timer-object mechanism (a repeating short timer incrementing a counter), or find the RTOS tick call (eForce).
 - **U3 — does `set_param` change the engine tempo?** Established: it requests a SysEx broadcast and the BPM handler's value (`+0x40`) refreshes via a model-property notification (`0x200bce94`, *likely*). Not established: that the audible/sequencer tempo is stored/applied through this same path. A hardware test (patching a button to call `set_param` with a fixed BPM) would settle it cheaply.
-- **U4 — where an inbound Tempo SysEx (`30 40 76`) is consumed** (the engine parser returns "not handled"; the forwarded buffer's consumer is unread). Useful as an alternative way to set tempo.
+- **U4 — where an inbound Tempo SysEx (`30 40 76`) is consumed** (**resolved in session 5, §11e:** CMS parser → `0x201D903C` → `Model_PerformanceParameter` property 1; see also the unresolved external-MIDI device-filter conflict there). Useful as an alternative way to set tempo.
 - **U5 — code space** for the patch (candidate found in §11d-11d: the manager's destructor D1, 2,156 usable bytes): find zero-padded/unused regions inside the copied range, or rewrite an existing function in place.
 - **U6 — `0x200bc8e8`, `0x200bca18`, `0x200bce10`, `0x200b9150`, `0x200ab278`, `0x200b05d4`, `0x200b0fd0`, `0x200a8aa0`, `0x200b2dd4`** are unread helpers on the BPM path.
 
@@ -381,3 +384,197 @@ Related helpers: `0x200b21f8(mgr, n≤10)` = "track button *n* held" (table at `
 - Naming a script `dis.py` shadows Python's stdlib `dis` and breaks `capstone`.
 - Several `0x29` / `0x78` immediates looked like Tempo but were **property IDs in a different namespace** (11d-10). Confirm a candidate by following *both* the index and the value path before believing it.
 - Emulating a function with `bl` calls skipped is fine for straight-line table fills, but the run diverges afterwards; verify tail rows independently if they matter.
+
+## 11e. Session 5 — live tempo property and clock consumer [STATIC]
+
+This pass followed the **value path** rather than the parameter-index path and found the timing consumer of the
+`Model_PerformanceParameter` tempo property.
+
+- `FUN_2018C478` returns the `Model_PerformanceParameter` object. Its property wrapper at **`P+0xD8`** has vtable
+  `0x1034C2E8` and the property name string `"param16"`. It is a generic 16-bit parameter object:
+  - property ID selector is the u16 at wrapper **`+0x26`** (`P+0xFE` on the outer model object);
+  - vtable slots **`+0xA4` = set** and **`+0xA8` = get**;
+  - the setter wrapper is `0x2023A1A8` (generic annotated-property set path).
+- **Tempo's property ID is `1`**, not parameter-table row `0x29`. At `0x201D903C` the code stores ID `1` at
+  `wrapper+0x26` and calls the property setter; the BPM handler (`mgr[0x23]`) registers its observer `+0x38` on this same
+  `Model_PerformanceParameter+0xD8` property (`+0x3C` is its observer on `FUN_2018C75C+0x78`, property `0x1D`).
+- **Clock/timing consumer:** `0x2013E8D8` computes **`60,000,000 / BPM`** (constant `0x03938700` divided via `0x203998F0`)
+  and stores the resulting period. It is called from `0x2013EAB4` and `0x2013EBB0`; nearby timing/state-machine code
+  (`0x2013E978`, `0x2013EABC`, `0x2013ED00`) advances timing state and handles MIDI clock-style ticks (e.g. `0xF8`). The
+  caller at `0x2013EA84..` fetches **`Model_PerformanceParameter` property 1 through the `+0xA8` getter** and passes the
+  value into `0x2013E8D8`.
+- **Interpretation [STATIC-INFERRED]:** property ID 1 on `Model_PerformanceParameter+0xD8` is the live tempo value consumed
+  by the internal clock/timing subsystem, and the BPM handler's `+0x40` working value mirrors/observes that property.
+  This supports the existing tap-tempo route through `bump` → `set_param(mgr, 0x29, …)`.
+
+### Inbound Tempo SysEx consumer chain [STATIC, high confidence]
+
+The previously unknown consumer (U4) was traced through the CMS contents service:
+
+```
+router 0x20135f84
+  -> portA (stream_cms_sink)+0x38 -> 0x200875B4
+  -> CMS endpoint stream_cms_sink -> 0x201A982C -> 0x201A4F1C -> 0x201CD508
+```
+
+- SysEx parser `0x2021E620` recognizes `F0 43 10 7F 1C 0C ah am al data… F7` as event type 1:
+  - `event+1` = device nibble (`byte2 & 0x0F`; `0` for the standard `10` packet),
+  - `event+4/+5/+6` = `ah/am/al` (`30/40/76`),
+  - `event+8` = pointer to data bytes (`buf+9`).
+- Dispatch: `0x201CD450` type 1 → `0x201CB644` → generic
+  `0x20261388([contents+0xFC+0x72C], 0x30, 0x40, 0x76, dataPtr)`.
+- Handler table: `(ah<<8|am)=0x3040` maps via the collection built by `0x20269670` to a submap built by `0x20212750`;
+  `al=0x76` maps to a 4-byte stateless handler object with vtable `0x10341030` (ROM `0x203D1430`).
+- Handler wrapper `0x201E3DD4` parses a 16-bit value; its size-validation slot (`0x201D29C0`) returns `2`, so the packet must
+  contain exactly two data bytes followed by `F7` (validated by `0x20260A34`). It then calls **`0x201D903C`**.
+- `0x201D903C` resolves the model through the handler owner context (`paramBlock+0x704`, getter `0x201A3798` →
+  `0x2018C478`) to the global **`Model_PerformanceParameter`**, sets property ID `1` (`*(u16*)(model+0xFE)=1`), and calls
+  the `param16` property setter slot `+0xA4` = `0x2023A1A8`.
+
+**Observer notification chain — confirmed instruction-level [STATIC]:**
+
+```
+0x201D903C -> wrapper setter 0x2023A1A8
+  -> context via slot+0x44 (0x20084E68) -> 0x2008533C
+  -> 0x20242C04 / 0x2008517C -> 0x2023CEA8
+  -> 0x203C6200 / 0x20085AB0 -> observer dispatch 0x2023E964 (slot+0x94)
+```
+
+- Parent-context flag `[parent+0x5C] & 1` is set to `1` by constructor `0x2024B0F4`, enabling notification.
+- `0x2023E964` walks the observer list at `P+0xF8` (`wrapper+0x20`) and calls each observer's slot 2 with
+  `(observer, wrapper, value_ptr, r3 = propertyID = 1)`.
+- **BPM UI observer:** `mgr[0x23]` constructor `0x200BCF10` registers `handler+0x38` (vtable `0x10337758`) on the list.
+  Slot 2 = `0x200BCEEC`: on `r3 == 1` it reads the u16 from `r2` and calls `0x200BCE94(handler, value)`, updating handler
+  `+0x40`/`+0x48` and calling `apply` `0x200BCAC8` for UI refresh.
+- **Timing observer:** registered via `0x200D0A38` at `0x2013C83C`, vtable `0x1033B958`, slot 2 = `0x2013A1A8`. On
+  `r3 == 1` it reads the clock object from `[observer+8]` and tail-calls `0x2013E8D8(clock, bpm)`.
+- Additional property-1 reactions: another observer path (`vtable 0x1033F9A8`, slot 2 `0x20197E0C → 0x201C1B08`) checks model
+  property `0x12` and calls `0x201AAC30`; manual notify loops exist at `0x201C851C` (property 1) and `0x201B1E98`
+  (property 0). These are separate from the normal setter/CMS path and only partially characterized.
+
+### Live clock object, sync, and transport [STATIC]
+
+Clock object: ctor `0x2013F07C`, vtable `0x1033BC80`, size `0x160`; created in `0x201321BC` at module `+0x2C`, stored
+`engine+0x4C`. Fields:
+
+| Offset | Meaning |
+| ---: | --- |
+| `+0x10` | model root pointer |
+| `+0x14` | transport state byte (0/1/2, init 1) |
+| `+0x18` / `+0x1C` | internal / external timing accumulators |
+| `+0x20` / `+0x24` | step/quotient output count / tick remainder |
+| `+0x28` | BPM period in µs (`60,000,000 / BPM`) |
+| `+0x2C` | fixed timing scale `0x1E0` (480) |
+| `+0x30` | current F8 tick period |
+| `+0x34` / `+0x3C` | timer / F8 timestamps (`0x20354950`) |
+| `+0x38` | **external-clock-sync/active flag** |
+| `+0x40` | external-clock timeout accumulator (ms) |
+| `+0x44` | one-shot forced internal-advance flag |
+| `+0x48` | current index in 24-entry interval ring |
+| `+0x4C..+0xAB` | 24-entry per-MIDI-clock interval table (µs, `period/24` with remainder distributed) |
+| `+0xB0..+0x13E` | 72-entry ushort timing table; `+0x140..+0x146` four ring indices; `+0x148..+0x154` accumulators/thresholds |
+| `+0x158` | capped timeout/estimator window (`3000`) |
+
+Functions:
+
+- **`0x2013E8D8(clock,bpm)`** runs immediately on tempo property-1 notification: computes `60,000,000 / bpm` via `0x203998F0`,
+  stores `+0x28`; if `+0x38 == 0` (internal mode) rebuilds the 24-entry interval table `+0x4C` and derived tables via
+  `0x2013E84C`; if external mode (`+0x38 != 0`) returns after updating `+0x28` only. Running timing reads `+0x28` dynamically in
+  `0x2013E6C8` (`ldr [r4,#0x28]` at `0x2013E6EC`).
+- **`0x2013ECF8(clock,status)`** handles external realtime only for `0xF8`:
+  - internal mode (`+0x38==0`): initializes `+0x3C/+0x40`, calls `0x2013EABC(clock,1)` (switch to external), optionally advances
+    timing;
+  - external mode (`+0x38!=0`): measures interval since `+0x3C`, writes `+0x4C[+0x48]`, updates `+0x30`/index mod 24; when
+    `+0x158 > 2999` estimates external tempo over four rolling history groups and updates model property wrapper `+0x20C`;
+    updates `+0x3C/+0x40`, calls `0x2013EABC(clock,1)` and optionally `0x2013E798`.
+- **`0x2013EBB8(clock)`** called every 10 ms by task `0x20132140`: updates elapsed/`0x2013E6C8`; in state 1, internal mode
+  advances accumulator by `elapsed*24000` using current period `+0x30` and calls `0x2013E798` at period boundaries; external mode
+  falls back to internal timing if no `F8` for **>1000 ms** (`0x2013EABC(clock,0)` loads internal Tempo property and calls
+  `0x2013E8D8`), resets `+0x18`; increments `+0x158` up to 3000 and clears `+0x44`.
+- **`0x2013EABC(clock,flag)`**: if `+0x38 != flag`, writes model property `0x12` (`0x2018C75C+0x1DC`) to flag; when switching
+  to 0 also reads `Model_PerformanceParameter` property 1 via `+0xD8` getter and calls `0x2013E8D8`; sets `+0x38=flag`; notifies
+  observers at `clock+4..+8` slot `+0x1C(obs,flag)`.
+- **`0x2013E798(clock,ticks)`** advances tick/step arithmetic, rotates observers at `clock+4..+8`, notifies timing observers.
+- **`0x2013E978(clock,newstate)`** handles state `+0x14` transitions/model property `0x12`; caller indirect/not directly found.
+- Transport helpers `0x2013E978`/`0x2013EABC` also fetch property 1 and call `0x2013E8D8` at `0x2013EAB4`/`0x2013EBB0`.
+
+**External transport `FA/FB/FC`:** `0x20137D48(engine,status,forward_to_5c,source_filter_flag)`:
+if `source_filter_flag !=0` and `[engine+0x366]!=0` drops (special `FC` checks `+0x459`/`+0x367`); `FA/FB` start parser
+`0x20142270(*(engine+0x50),0)` and set engine property `0x1D=1`; `FC` stops parser `0x20146558` and sets property `0x1D=0`;
+other statuses including `F8` forward to CMS-sink `engine+0x58` and optionally `engine+0x5C`; `F8` with `engine+0x450!=0`
+uses property `0x38`/counter `engine+0x454` for delayed auto-start (exact names inferred). Internal sequencer `F8` is injected
+through this same `0x20137D48` path by object `0x2014BD00`/method `0x2014B2F0`, not the external `0x2013ECF8` handler.
+
+Thus a mid-playback tempo change updates timing state immediately and the next tick uses the new period; no stop/restart
+event is required **[STATIC]**. Audible timing, clock state 0/1/2 meanings, external-clock-loss behavior, and boot ordering
+vs external MIDI still need hardware/runtime confirmation.
+
+### CMS device-filter conflict — resolved statically [STATIC]
+
+The filter byte is absolute `CMScontents+0x818` (equivalently `paramBlock+0x71C` in `0x201CD508`), initialized to `0xFF` by
+`0x201CA55C`. `0x201CD508` applies it after parsing and before dispatch:
+
+- `source == 1` → accepted immediately.
+- Else if parsed device byte == `0xFF` → accepted.
+- Else filter value:
+  - `0x7F` = accept all devices,
+  - `0xFF` = reject with error 3,
+  - `0..0x0F` = device nibble must match, else error 4.
+
+**Correction:** setter `0x201CA6D4` is **not** dead. `0x201A43F8` tail-branches to it at `0x201A4418` (after adding
+`B+0xFC`). Selector table at `0x103804E0` maps selectors `0..0x11` to `{0x00..0x0F, 0x7F, 0xFF}`.
+
+- Trigger source: service object `S` (0x148 bytes, factory `0x2018C078`, ctor `0x2019AAF0`) has observer `S+0xE0` built in
+  `0x2019A63C`, vtable `0x1033FCC0`. Its slot 2 `0x20197E9C` invokes slot `+0x14` = `0x201C6900`; for `r3 == 0x1C`,
+  `0x201C6900` calls `0x201A43F8([obs+4]=B, byte_value)`.
+- That observer is registered on `P3+0x78`, where `P3 = 0x2018C6AC(B)` (size `0x318`, ctor `0x20257BF0`, vtable `0x10351B00`,
+  property descriptor table `0x104EF0D4`). Descriptor ID `0x1C` is **`"MIDI Device Number"`** with default byte at
+  descriptor `+0xB` = **`0x10`**.
+- Runtime reset/init `0x202586D8(P3, notify=1)` loops all property IDs in group `+0x78` (`0..0x1D`), reads each descriptor
+  default via slot `+0xF0`, and calls generic property setter `0x2008533C` with the notify flag. Runtime callers passing
+  `notify=1` include `0x201BD960` and `0x201BDB5C`; the model constructor calls it with `notify=0`.
+
+**Result:** after a runtime settings reset/load, ID `0x1C` default `0x10` maps through `0x103804E0[0x10]` to **`0x7F` =
+accept-all devices**, not `0xFF`. Selecting device number `0..15` sets the filter to that low nibble; selector `0x11` maps to
+`0xFF` (reject). Therefore an external `source=4` standard Tempo packet with device nibble `0` is accepted under the
+default/accept-all setting or device 0, and rejected only when the configured MIDI Device Number excludes it. Exact runtime
+ordering of the settings load relative to external MIDI arrival remains `[STATIC-INFERRED]` and warrants a dynamic check.
+
+### Type-4 external port identity [STATIC]
+
+- Task setup entry: `0x100822B4` = ROM **`0x201126B4`** (task configured at `0x20091A28`, 10 ms period). Factory `0x201126B4`
+  allocates the `0x1C` object constructed by `0x20112904` (vtable `0x10339630`).
+- Constructor calls `0x201146EC`; that constructs the type-4 port at `0x20114C24`, vtable `0x10339788`, default source byte
+  `+0x2C = 4`, stored via global `0x1101F9AC` (mirrored to `0x11021A00`).
+- Port name method `0x20114314` copies global string `0x1101F990`, initialized at `0x20116464` to **`"stream_mms_sink"`**.
+  Binding occurs at `0x2011486C` via `0x203C6208`/`0x20086CA0`/`0x20081038`.
+- A separate `CallbackBridge` object is bound nearby at `0x20114828` using global `0x1101F9A0`; do not conflate it with the
+  type-4 port binding.
+- Router-side receiver for this stream is the listener with vtable `0x1033BC38` (ctor `0x2013D93C`), whose SysEx slot
+  `0x2013D8B4` calls router `0x20135F84`.
+
+The binary has no human-readable module label; functionally this is an external MMS/I/O bridge task.
+
+### Internal `set_param` path and correction to port wording [STATIC, high confidence]
+
+- Correction: **`mgr+0x3C` is the embedded producer port** (vtable `0x103372C8`), not the property setter. The manager
+  observer/property-setter object is at **`mgr+0xF0`** (vtable `0x10337368`); its field `+8` points to `mgr+0x3C`.
+- Manager ctor `0x200AC1E4` constructs `mgr+0x3C` via `0x203C62A8`, sets vtable `0x103372C8`, sets port default source
+  `[mgr+0x68] = 1`, and binds it using global string `0x11002D3C`, initialized at `0x200B2804` from literal `0x1035BF2C` =
+  `"stream_mms_sink"`.
+- `set_param(mgr,0x29,bpm)` (`0x200A8C50 → 0x200A870C`) notifies manager observer `mgr+0xF0`; its case-4 encoder
+  (`0x200A84EC`; helper `0x200A83F4`) builds `F0 43 10 7F 1C 0C 30 40 76 …` and writes to `mgr+0x3C` via
+  `0x203C6460` = `0x200875B4`. With source argument 0, the publisher uses default source = `1`.
+- Path: `mgr+0x3C` (`stream_mms_sink`, source 1) → listener `0x2013D8B4` → router `0x20135F84` → source-1 path bypasses the
+  address filter and is forwarded to `stream_cms_sink` → CMS endpoint `0x201A982C → 0x201A4F1C → 0x201CD508` (`source==1`
+  accepted immediately) → `0x201CD450 → 0x201CB644 → 0x20261388` → handler `0x201E3DD4 → 0x201D903C` → property 1 →
+  clock/BPM observers.
+
+This strongly supports `set_param` updating the same authoritative tempo property through the CMS loopback, not merely
+broadcasting SysEx; hardware confirmation of U3 remains appropriate **[HW]**. The earlier parameter-table row `0x29` remains
+the outbound/manager addressing row; property ID `1` is the inner model property namespace.
+
+**Remaining uncertainty:** hardware confirmation of U3/audible timing behavior; runtime boot ordering of the settings
+`0x202586D8(P3,1)` relative to external MIDI; exact human-readable module/task label (absent from the binary); secondary
+property-1 consumer `0x201C1B08 → 0x201AAC30` and manual-notify switch handlers (`0x201C8208`, `0x201B193C`) only partially
+characterized.
